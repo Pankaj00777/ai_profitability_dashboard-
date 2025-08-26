@@ -7,7 +7,6 @@ import FeeBreakdownChart from './components/Charts/FeeBreakdownChart';
 import ProfitabilityHeatmap from './components/Charts/ProfitabilityHeatmap';
 import SKUTable from './components/SKUTable';
 import AIInsightsPanel from './components/AIInsightsPanel';
-import { getSKUData, getKPIData, getAnomalies, checkBackendHealth } from './services/database';
 import './App.css';
 
 function App() {
@@ -25,14 +24,75 @@ function App() {
   const [error, setError] = useState(null);
   const [backendStatus, setBackendStatus] = useState('checking');
 
+  // API base URL - you can change this to your actual API endpoint
+  const API_BASE_URL = 'http://localhost:5000/api';
+
   useEffect(() => {
     checkBackendStatus();
     fetchData();
   }, [filters]);
 
   const checkBackendStatus = async () => {
-    const isHealthy = await checkBackendHealth();
-    setBackendStatus(isHealthy ? 'connected' : 'disconnected');
+    try {
+      const response = await fetch(`${API_BASE_URL}/health`);
+      const isHealthy = response.ok;
+      setBackendStatus(isHealthy ? 'connected' : 'disconnected');
+    } catch (error) {
+      setBackendStatus('disconnected');
+    }
+  };
+
+  const getSKUData = async (startDate, endDate, skuFilter = '') => {
+    try {
+      const params = new URLSearchParams({
+        startDate,
+        endDate,
+        ...(skuFilter && { sku: skuFilter })
+      });
+      
+      const response = await fetch(`${API_BASE_URL}/sku-data?${params}`);
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      
+      return await response.json();
+    } catch (error) {
+      console.error('Error fetching SKU data:', error);
+      throw error;
+    }
+  };
+
+  const getKPIData = async (startDate, endDate) => {
+    try {
+      const params = new URLSearchParams({ startDate, endDate });
+      const response = await fetch(`${API_BASE_URL}/kpi-data?${params}`);
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      
+      return await response.json();
+    } catch (error) {
+      console.error('Error fetching KPI data:', error);
+      throw error;
+    }
+  };
+
+  const getAnomalies = async (data, startDate, endDate) => {
+    try {
+      const params = new URLSearchParams({ startDate, endDate });
+      const response = await fetch(`${API_BASE_URL}/anomalies?${params}`);
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      
+      return await response.json();
+    } catch (error) {
+      console.error('Error fetching anomalies:', error);
+      throw error;
+    }
   };
 
   const fetchData = async () => {

@@ -39,43 +39,37 @@ app.get('/api/sku-data', async (req, res) => {
   try {
     const { startDate, endDate, sku } = req.query;
     
-    let whereClause = 'WHERE s.transaction_date BETWEEN ? AND ?';
+    let whereClause = 'WHERE f.cnt_posted_date BETWEEN ? AND ?';
     let params = [startDate, endDate];
     
     if (sku && sku.trim() !== '') {
-      whereClause += ' AND s.sku LIKE ?';
+      whereClause += ' AND f.seller_sku LIKE ?';
       params.push(`%${sku.trim()}%`);
     }
     
     const sql = `
       SELECT 
-        s.transaction_date as date,
-        s.order_id,
-        s.sku,
-        s.units as units_sold,
-        s.price,
-        s.currency,
-        COALESCE(c.cost_per_unit, 0) as cost_per_unit,
-        COALESCE(f.fee_amount, 0) as fee_amount,
-        COALESCE(f.fee_type, 'marketplace') as fee_type,
-        COALESCE(p.title, 'Unknown Product') as product_name,
-        COALESCE(p.category, 'Uncategorized') as category,
-        COALESCE(p.brand, 'Unknown Brand') as brand
-      FROM finance_data s
-      LEFT JOIN catalog_item_details c ON s.sku = c.sku
-      LEFT JOIN (
-        SELECT 
-          o.order_id,
-          i.sku,
-          SUM(o.fee_amount) as fee_amount,
-          o.fee_type
-        FROM all_marketplace_order_data o
-        JOIN all_marketplace_order_item_data i ON o.order_id = i.order_id
-        GROUP BY o.order_id, i.sku, o.fee_type
-      ) f ON s.order_id = f.order_id AND s.sku = f.sku
-      LEFT JOIN catalog_item_details p ON s.sku = p.sku
+        f.cnt_posted_date as date,
+        f.amazon_order_id as order_id,
+        f.seller_sku as sku,
+        f.quantity as units_sold,
+        f.total as price,
+        f.currency_code as currency,
+        COALESCE(c.item_cogs, 0) as cost_per_unit,
+        COALESCE(f.other_transaction_fees, 0) as total_fees,
+        'marketplace' as fee_types,
+        COALESCE(c.item_name, f.line_item_name, 'Unknown Product') as product_name,
+        'Electronics' as category,
+        'Unknown Brand' as brand,
+        f.marketplace,
+        (f.total * f.quantity) as total_revenue,
+        (COALESCE(c.item_cogs, 0) * f.quantity) as total_cogs,
+        (f.total * f.quantity) - (COALESCE(c.item_cogs, 0) * f.quantity) as gross_profit,
+        (f.total * f.quantity) - (COALESCE(c.item_cogs, 0) * f.quantity) - COALESCE(f.other_transaction_fees, 0) as net_profit
+      FROM finance_data f
+      LEFT JOIN catalog_item_details c ON f.seller_sku = c.listing_sku
       ${whereClause}
-      ORDER BY s.transaction_date DESC, s.sku
+      ORDER BY f.cnt_posted_date DESC, f.seller_sku
       LIMIT 1000
     `;
     
@@ -83,7 +77,7 @@ app.get('/api/sku-data', async (req, res) => {
     res.json(results);
   } catch (error) {
     console.error('Error fetching SKU data:', error);
-    res.status(500).json({ error: 'Failed to fetch SKU data' });
+    res.status(500).json({ error: 'Failed to fetch SKU data', details: error.message });
   }
 });
 
@@ -94,21 +88,12 @@ app.get('/api/kpi-data', async (req, res) => {
     
     const sql = `
       SELECT 
-        SUM(s.units * s.price) as totalRevenue,
-        SUM(COALESCE(f.fee_amount, 0)) as totalFees,
-        SUM(s.units * COALESCE(c.cost_per_unit, 0)) as totalCOGS
-      FROM finance_data s
-      LEFT JOIN catalog_item_details c ON s.sku = c.sku
-      LEFT JOIN (
-        SELECT 
-          o.order_id,
-          i.sku,
-          SUM(o.fee_amount) as fee_amount
-        FROM all_marketplace_order_data o
-        JOIN all_marketplace_order_item_data i ON o.order_id = i.order_id
-        GROUP BY o.order_id, i.sku
-      ) f ON s.order_id = f.order_id AND s.sku = f.sku
-      WHERE s.transaction_date BETWEEN ? AND ?
+        SUM(f.total * f.quantity) as totalRevenue,
+        SUM(COALESCE(f.other_transaction_fees, 0)) as totalFees,
+        SUM(f.quantity * COALESCE(c.item_cogs, 0)) as totalCOGS
+      FROM finance_data f
+      LEFT JOIN catalog_item_details c ON f.seller_sku = c.listing_sku
+      WHERE f.cnt_posted_date BETWEEN ? AND ?
     `;
     
     const [results] = await pool.execute(sql, [startDate, endDate]);
@@ -129,7 +114,7 @@ app.get('/api/kpi-data', async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching KPI data:', error);
-    res.status(500).json({ error: 'Failed to fetch KPI data' });
+    res.status(500).json({ error: 'Failed to fetch KPI data', details: error.message });
   }
 });
 
@@ -140,13 +125,13 @@ app.get('/api/anomalies', async (req, res) => {
     
     const sql = `
       SELECT 
-        s.transaction_date as date,
-        s.sku,
-        SUM(s.units * s.price) as dailyRevenue
-      FROM finance_data s
-      WHERE s.transaction_date BETWEEN ? AND ?
-      GROUP BY s.transaction_date, s.sku
-      ORDER BY s.transaction_date DESC
+        f.cnt_posted_date as date,
+        f.seller_sku as sku,
+        SUM(f.total * f.quantity) as dailyRevenue
+      FROM finance_data f
+      WHERE f.cnt_posted_date BETWEEN ? AND ?
+      GROUP BY f.cnt_posted_date, f.seller_sku
+      ORDER BY f.cnt_posted_date DESC
     `;
     
     const [results] = await pool.execute(sql, [startDate, endDate]);
@@ -181,7 +166,7 @@ app.get('/api/anomalies', async (req, res) => {
     res.json(anomalies);
   } catch (error) {
     console.error('Error fetching anomalies:', error);
-    res.status(500).json({ error: 'Failed to fetch anomalies' });
+    res.status(500).json({ error: 'Failed to fetch anomalies', details: error.message });
   }
 });
 
